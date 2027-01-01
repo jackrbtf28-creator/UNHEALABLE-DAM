@@ -370,6 +370,8 @@ function accSave(a){LS.set(ACC_KEY,JSON.stringify(a));acc=a}
 function accMutate(fn){return op(()=>accMutate0(fn))}
 // what's still unpaid can never be more than how far below $0 someone is; the rest is covered (oldest items first)
 function settleOwed(a,u,how){const open=a.owed.filter(o=>o.uid===u.id&&o.status==='open').sort((x,y)=>x.t-y.t||x.id-y.id);let extra=open.reduce((t,o)=>t+o.amount,0)-Math.max(0,-u.balance);
+ if(extra<0){const back=a.owed.filter(o=>o.uid===u.id&&(o.status==='open'||o.status==='covered')&&o.covered>0).sort((x,y)=>y.t-x.t||y.id-x.id);
+  for(const o of back){if(extra>=0)break;const g=Math.min(o.covered,-extra);o.covered-=g;o.amount+=g;extra+=g;o.status='open';delete o.paidAt}return}
  for(const o of open){if(extra<=0)break;const c=Math.min(o.amount,extra);o.amount-=c;extra-=c;o.covered=(o.covered||0)+c;if(o.amount<=0){o.amount=0;o.status=how||'covered';o.paidAt=Date.now()}}}
 function accMutate0(fn){const a=accLoad();const r=fn(a)||{};if(r.error){toast(r.error,'err');render();return r}
  a.users.forEach(u=>settleOwed(a,u));
@@ -882,16 +884,14 @@ $('closeRaid').addEventListener('click',e=>{if(!canHost())return;const s0=load()
 
 $('reopenRaid').addEventListener('click',()=>{if(!canHost())return;const s0=load();if(!s0.paidOut)return toast('This raid is already open.','err');
  const a0=accLoad(),rows=a0.payouts.filter(p=>p.session===s0.session),conf=rows.filter(p=>p.status==='confirmed'),sent=rows.filter(p=>p.status==='incoming');
- const short=conf.filter(p=>{const u=uById(a0,p.uid);return u&&u.balance<p.amount}).map(p=>uById(a0,p.uid).uname);
- if(short.length)return toast(`Can't reopen: ${short.join(', ')} already used part of their payout from this raid (their balance is lower than it). Fix that with a balance adjustment first.`,'err');
- const lines=['Reopen '+(s0.raidName||s0.session)+'?','','• The payout draft for this raid is deleted.'];
+  const lines=['Reopen '+(s0.raidName||s0.session)+'?','','• The payout draft for this raid is deleted.'];
  if(sent.length)lines.push(`• ${sent.length} payout${sent.length===1?'':'s'} already sent to incoming balances ${sent.length===1?'is':'are'} taken back.`);
- if(conf.length)lines.push(`• ${conf.length} payout${conf.length===1?'':'s'} already confirmed ${conf.length===1?'is':'are'} taken back out of balances (players see "taken back" in their history).`);
+ if(conf.length)lines.push(`• ${conf.length} payout${conf.length===1?'':'s'} already confirmed ${conf.length===1?'is':'are'} taken back out of balances (players see "taken back" in their history; balances can go below $0).`);
  lines.push('• Sales and anything owed stay as they are.','','Make your fixes, then close the raid again to make a new payout draft.');
  if(!confirm(lines.join('\n')))return;
  op(()=>{const s1=load();if(!s1.paidOut)return;const sess=s1.session;
   const r=accMutate(a=>{const rs=a.payouts.filter(p=>p.session===sess);let back=0;
-   for(const p of rs.filter(p=>p.status==='confirmed')){const u=uById(a,p.uid);if(!u)continue;if(u.balance<p.amount)return{error:`${u.uname} doesn't have ${usdc(p.amount)} in their balance any more.`};u.balance-=p.amount;back+=p.amount;addLedger(a,u,-p.amount,'adjust',`${p.kind==='hostcut'?'Host cut':'Payout'} ${sess}${p.raid?' · '+p.raid:''} taken back (raid reopened)`,{group:p.groupId})}
+   for(const p of rs.filter(p=>p.status==='confirmed')){const u=uById(a,p.uid);if(!u)continue;u.balance-=p.amount;back+=p.amount;addLedger(a,u,-p.amount,'adjust',`${p.kind==='hostcut'?'Host cut':'Payout'} ${sess}${p.raid?' · '+p.raid:''} taken back (raid reopened)`,{group:p.groupId})}
    a.payouts=a.payouts.filter(p=>p.session!==sess);a.drafts=a.drafts.filter(d=>d.session!==sess);
    logAct(a,s1.groupId,`Reopened raid ${sess}${s1.raidName?' ('+s1.raidName+')':''}: removed ${rs.length} payout row${rs.length===1?'':'s'}${back?`, took ${usdc(back)} back out of balances`:''}.`);return{}});
   if(r.error)return;mutate(s=>{s.paidOut=false;delete s.closedAt;return{ok:'Raid reopened. Make your fixes, then close it again to make a new payout draft.'}})})});
@@ -1237,7 +1237,7 @@ $('admin').addEventListener('click',e=>{const btn=e.target.closest('[data-a]');i
  if(act==='negdet'){negDet.has(id)?negDet.delete(id):negDet.add(id);return render()}
  if(act==='negall'){const u0=uById(acc,id);if(!u0)return;const op=acc.owed.filter(o=>o.uid===id&&o.status==='open'),tot=op.reduce((t,o)=>t+o.amount,0);if(!tot)return toast('Nothing unpaid.','err');
   if(!confirm(`Mark all of ${u0.uname}'s unpaid items as paid?\n\n${op.length} item${op.length===1?'':'s'}, ${usdc(tot)}. This adds ${usdc(tot)} to their balance.`))return;
-  accMutate(a=>{const u=uById(a,id);let t=0;a.owed.filter(o=>o.uid===id&&o.status==='open').forEach(o=>{t+=o.amount;addLedger(a,u,o.amount,'payment',`Paid ${usdc(o.amount)} for ${o.item}`,{group:o.groupId,item:o.item,wid:o.wid,quality:o.quality,session:o.session,raid:o.raid});u.balance+=o.amount;o.amount=0;o.status='paid';o.paidAt=Date.now()});
+  accMutate(a=>{const u=uById(a,id);let t=0;a.owed.filter(o=>o.uid===id&&o.status==='open').forEach(o=>{t+=o.amount;u.balance+=o.amount;addLedger(a,u,o.amount,'payment',`Paid ${usdc(o.amount)} for ${o.item}`,{group:o.groupId,item:o.item,wid:o.wid,quality:o.quality,session:o.session,raid:o.raid});o.amount=0;o.status='paid';o.paidAt=Date.now()});
    logAct(a,null,`Marked all of ${u.uname}'s unpaid items as paid (${usdc(t)}).`);return{ok:`${u.uname} is paid up (+${usdc(t)}).`}});return}
  if(act==='negpay'){const u0=uById(acc,id);if(!u0)return;const v=prompt(`How much did ${u0.uname} pay you? (in dollars)\n\nTheir balance is ${usdc(u0.balance)}. The payment is added to their balance and clears their oldest unpaid items first.`);if(v==null)return;
   const amt=Math.round(Number(String(v).replace(/[$,\s]/g,''))*100);if(!(amt>0))return toast('Enter an amount, like 50 or 12.50.','err');
